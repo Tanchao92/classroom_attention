@@ -22,6 +22,10 @@ class BehaviorConfig:
     hand_below_hip_penalty: int = 15
     short_head_down_penalty: int = 30
     hand_raise_enabled: bool = True
+    head_rotation_enabled: bool = True
+    head_rotation_threshold: float = 30.0
+    head_rotation_duration: float = 2.0
+    head_rotation_penalty: int = 25
     chat_enabled: bool = False
     chat_distance_threshold: float = 0.15
     chat_angle_threshold: float = 40.0
@@ -118,6 +122,12 @@ def load_config(path: str = "config.yaml") -> Config:
         if "hand_raise" in b:
             hr = b["hand_raise"]
             bh.hand_raise_enabled = hr.get("enabled", bh.hand_raise_enabled)
+        if "head_rotation" in b:
+            hr = b["head_rotation"]
+            bh.head_rotation_enabled = hr.get("enabled", bh.head_rotation_enabled)
+            bh.head_rotation_threshold = hr.get("threshold", bh.head_rotation_threshold)
+            bh.head_rotation_duration = hr.get("duration_sec", bh.head_rotation_duration)
+            bh.head_rotation_penalty = hr.get("penalty", bh.head_rotation_penalty)
         if "chat" in b:
             ch = b["chat"]
             bh.chat_enabled = ch.get("enabled", bh.chat_enabled)

@@ -24,6 +24,8 @@ def make_keypoints(overrides=None, scale=1.0):
     kpts[0] = [0.5, 0.15, 0.9]   # nose
     kpts[1] = [0.47, 0.12, 0.9]  # left eye
     kpts[2] = [0.53, 0.12, 0.9]  # right eye
+    kpts[3] = [0.40, 0.16, 0.9]  # left ear
+    kpts[4] = [0.60, 0.16, 0.9]  # right ear
     kpts[5] = [0.35, 0.35, 0.9]  # left shoulder
     kpts[6] = [0.65, 0.35, 0.9]  # right shoulder
     kpts[9] = [0.25, 0.55, 0.9]  # left wrist
@@ -308,3 +310,73 @@ class TestHandRaise:
             kpts, 100, config, tracker, 16, 30.0)
         assert not any("举手" in r for r in reasons), \
             f"Disabled but still detected: {reasons}"
+
+
+class TestHeadRotation:
+    """Head turning (yaw) detection via nose-to-ear offset.
+
+    Uses COCO keypoints 3 (left ear) and 4 (right ear): the nose's
+    horizontal offset from the ear midpoint, normalized by inter-ear
+    distance, approximates head yaw. Sustained rotation beyond the
+    threshold for head_rotation_duration triggers a penalty.
+    """
+
+    def test_no_rotation_when_facing_forward(self, config, tracker):
+        """Nose centered between ears should not trigger rotation."""
+        kpts = make_keypoints(scale=100)
+        # Sustain beyond duration to ensure no false trigger
+        for _ in range(70):  # ~2.3s at 30fps > 2.0s duration
+            _, reasons = calculate_attention_score(
+                kpts, 100, config, tracker, 20, 30.0)
+        assert not any("转头" in r for r in reasons), \
+            f"Front-facing should not trigger: {reasons}"
+
+    def test_head_turned_right_detected(self, config, tracker):
+        """Nose shifted toward right ear (large yaw) triggers rotation."""
+        kpts = make_keypoints({0: [0.62, 0.15, 0.9]}, scale=100)
+        for _ in range(70):
+            _, reasons = calculate_attention_score(
+                kpts, 100, config, tracker, 21, 30.0)
+        assert any("转头" in r for r in reasons), \
+            f"Expected 转头 for right turn: {reasons}"
+
+    def test_head_turned_left_detected(self, config, tracker):
+        """Nose shifted toward left ear triggers rotation."""
+        kpts = make_keypoints({0: [0.38, 0.15, 0.9]}, scale=100)
+        for _ in range(70):
+            _, reasons = calculate_attention_score(
+                kpts, 100, config, tracker, 22, 30.0)
+        assert any("转头" in r for r in reasons), \
+            f"Expected 转头 for left turn: {reasons}"
+
+    def test_brief_glance_not_penalized(self, config, tracker):
+        """A single-frame rotation under duration should not trigger."""
+        kpts = make_keypoints({0: [0.62, 0.15, 0.9]}, scale=100)
+        _, reasons = calculate_attention_score(
+            kpts, 100, config, tracker, 23, 30.0)
+        assert not any("转头" in r for r in reasons), \
+            f"Brief glance should not trigger: {reasons}"
+
+    def test_low_confidence_ears_no_trigger(self, config, tracker):
+        """Low-confidence ear keypoints should not trigger rotation."""
+        kpts = make_keypoints({
+            3: [0.40, 0.16, 0.1],  # low conf left ear
+            4: [0.60, 0.16, 0.1],  # low conf right ear
+            0: [0.62, 0.15, 0.9],  # nose shifted
+        }, scale=100)
+        for _ in range(70):
+            _, reasons = calculate_attention_score(
+                kpts, 100, config, tracker, 24, 30.0)
+        assert not any("转头" in r for r in reasons), \
+            f"Low conf ears should not trigger: {reasons}"
+
+    def test_head_rotation_disabled(self, config, tracker):
+        """When head_rotation_enabled=False, no detection."""
+        config.behavior.head_rotation_enabled = False
+        kpts = make_keypoints({0: [0.62, 0.15, 0.9]}, scale=100)
+        for _ in range(70):
+            _, reasons = calculate_attention_score(
+                kpts, 100, config, tracker, 25, 30.0)
+        assert not any("转头" in r for r in reasons), \
+            f"Disabled but still detected: {reasons}"
+

@@ -44,6 +44,10 @@ def test_behavior_config_defaults():
     assert b.eye_closed_duration == 2.0
     assert b.stillness_penalty == 50
     assert b.short_head_down_penalty == 30
+    assert b.head_rotation_enabled is True
+    assert b.head_rotation_threshold == 30.0
+    assert b.head_rotation_duration == 2.0
+    assert b.head_rotation_penalty == 25
 
 
 def test_config_uses_yaml_overrides():
@@ -53,6 +57,8 @@ def test_config_uses_yaml_overrides():
             "head_down": {"threshold": 0.05, "penalty": 90},
             "eye_closed": {"ear_threshold": 0.15, "duration_sec": 3.0},
             "stillness": {"penalty": 40},
+            "head_rotation": {"enabled": False, "threshold": 45.0,
+                              "duration_sec": 3.0, "penalty": 30},
         }
     }
     tmp = tempfile.NamedTemporaryFile(
@@ -67,5 +73,9 @@ def test_config_uses_yaml_overrides():
         assert cfg.behavior.eye_closed_threshold == 0.15
         assert cfg.behavior.eye_closed_duration == 3.0
         assert cfg.behavior.stillness_penalty == 40
+        assert cfg.behavior.head_rotation_enabled is False
+        assert cfg.behavior.head_rotation_threshold == 45.0
+        assert cfg.behavior.head_rotation_duration == 3.0
+        assert cfg.behavior.head_rotation_penalty == 30
     finally:
         os.unlink(tmp.name)

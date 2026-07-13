@@ -36,6 +36,12 @@ behavior:
   hand_raise:
     enabled: true          # detect hand-raising as engagement signal
 
+  head_rotation:
+    enabled: true          # detect horizontal head turning (looking to the side)
+    threshold: 30.0        # yaw angle in degrees (nose offset ratio proxy)
+    duration_sec: 2.0      # sustained rotation before penalty
+    penalty: 25            # points deducted for sustained head turning
+
   chat:
     enabled: false         # EXPERIMENTAL: detect adjacent students chatting
     distance_threshold: 0.15  # normalized bbox gap (< this = adjacent)

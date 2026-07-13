@@ -13,6 +13,8 @@ _MP_TO_COCO = {
     0: 0,    # NOSE
     1: 2,    # LEFT_EYE
     2: 5,    # RIGHT_EYE
+    3: 7,    # LEFT_EAR
+    4: 8,    # RIGHT_EAR
     5: 11,   # LEFT_SHOULDER
     6: 12,   # RIGHT_SHOULDER
     9: 15,   # LEFT_WRIST
@@ -53,6 +55,7 @@ class StudentStateTracker:
         self.head_down_timer = defaultdict(float)
         self.eye_closed_timer = defaultdict(float)
         self.stillness_timer = defaultdict(float)
+        self.head_rotation_timer = defaultdict(float)
         self.eye_detector = eye_detector
 
     def update(self, student_id: int, keypoints, fps: float,
@@ -151,6 +154,32 @@ class StudentStateTracker:
         else:
             self.stillness_timer[student_id] = 0
 
+        # Long-term head rotation (horizontal yaw)
+        if keypoints is not None and len(keypoints) > 0 and bh.head_rotation_enabled:
+            nose = keypoints[0]
+            left_ear = keypoints[3]
+            right_ear = keypoints[4]
+            if (nose[2] > 0.5 and left_ear[2] > 0.5 and right_ear[2] > 0.5):
+                ear_mid_x = (left_ear[0] + right_ear[0]) / 2
+                inter_ear = abs(right_ear[0] - left_ear[0])
+                if inter_ear > 1e-3:  # avoid divide-by-zero
+                    nose_offset = nose[0] - ear_mid_x
+                    yaw_ratio = max(-1.0, min(1.0, nose_offset / inter_ear))
+                    yaw_angle = abs(np.degrees(np.arcsin(yaw_ratio)))
+                    if yaw_angle > bh.head_rotation_threshold:
+                        self.head_rotation_timer[student_id] += 1 / fps
+                        if self.head_rotation_timer[student_id] >= bh.head_rotation_duration:
+                            direction = "右" if nose_offset > 0 else "左"
+                            behaviors.append(
+                                f"转头({direction}"
+                                f"{self.head_rotation_timer[student_id]:.1f}s)")
+                    else:
+                        self.head_rotation_timer[student_id] = 0
+                else:
+                    self.head_rotation_timer[student_id] = 0
+            else:
+                self.head_rotation_timer[student_id] = 0
+
         return behaviors
 
 
@@ -191,6 +220,8 @@ def calculate_attention_score(keypoints, bbox_height: float, config: Config,
                 score -= bh.eye_closed_penalty
             elif "发呆" in behavior:
                 score -= bh.stillness_penalty
+            elif "转头" in behavior:
+                score -= bh.head_rotation_penalty
             reasons.append(behavior)
 
         nose = keypoints[0]
