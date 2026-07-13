@@ -24,6 +24,7 @@ from behavior import (
     mediapipe_landmarks_to_coco_keypoints
 )
 from chat_detector import detect_chat
+from pipeline import FrameGrabber, InferenceWorker
 from eye_detector import EyeDetector
 
 # v1-specific: suppress MediaPipe/TF warnings on Windows
@@ -138,100 +139,53 @@ class ClassroomAttentionMonitor:
             vid_fps = fps / (self.config.skip_frames + 1)
             video_writer = cv2.VideoWriter(output_path, fourcc, vid_fps, (width, height))
 
+        # --- Pipeline: FrameGrabber (thread) -> InferenceWorker (thread) -> main (render) ---
+        import queue as _queue
+        import threading as _threading
+        frame_queue = _queue.Queue(maxsize=4)
+        result_queue = _queue.Queue(maxsize=4)
+        stop_event = _threading.Event()
+
+        grabber = FrameGrabber(
+            cap, skip_frames=self.config.skip_frames, stop_event=stop_event,
+            frame_queue=frame_queue)
+        worker = InferenceWorker(
+            frame_queue, result_queue,
+            yolo=yolo, tracker=tracker, pose_landmarker=pose_landmarker,
+            state_tracker=self.state_tracker, eye_detector=self.eye_detector,
+            config=self.config, fps=fps, stop_event=stop_event)
+
+        grabber.start()
+        worker.start()
+
         frame_idx = 0
         try:
             while True:
-                ret, frame = cap.read()
-                if not ret or frame is None:
-                    break
-
-                if frame_idx % (self.config.skip_frames + 1) != 0:
-                    frame_idx += 1
+                try:
+                    item = result_queue.get(timeout=2.0)
+                except _queue.Empty:
+                    if stop_event.is_set() or not grabber.is_alive():
+                        break
                     continue
 
-                results = yolo(frame, classes=[self.config.person_class_id],
-                              conf=self.config.confidence_threshold, verbose=False)
+                if item is None:  # sentinel from inference worker
+                    break
 
-                dets = []
-                for box in results[0].boxes:
-                    x1, y1, x2, y2 = map(int, box.xyxy[0])
-                    conf = float(box.conf[0])
-                    dets.append(([x1, y1, x2 - x1, y2 - y1], conf, 'student'))
-
-                tracks = tracker.update_tracks(dets, frame=frame)
-
-                viz_detections = []
-                for track in tracks:
-                    if not track.is_confirmed():
-                        continue
-
-                    track_id = track.track_id
-                    bbox = track.to_ltrb()
-                    x1, y1, x2, y2 = map(int, bbox)
-
-                    student_crop = frame[y1:y2, x1:x2]
-                    if student_crop.size == 0:
-                        continue
-
-                    rgb_crop = cv2.cvtColor(student_crop, cv2.COLOR_BGR2RGB)
-                    mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_crop)
-                    result = pose_landmarker.detect(mp_image)
-
-                    if result.pose_landmarks:
-                        landmarks = result.pose_landmarks[0]
-                        kpts = mediapipe_landmarks_to_coco_keypoints(landmarks)
-                        # Convert normalized coords [0-1] to pixel coords
-                        crop_w, crop_h = x2 - x1, y2 - y1
-                        kpts[:, 0] *= crop_w
-                        kpts[:, 1] *= crop_h
-                        bbox_height = y2 - y1
-                        score, reasons = calculate_attention_score(
-                            kpts, bbox_height, self.config,
-                            self.state_tracker, int(track_id), fps,
-                            face_crop=student_crop
-                        )
-
-                        is_not_focused = score < self.config.attention_threshold
-                        viz_detections.append({
-                            'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2,
-                            'track_id': track_id,
-                            'score': score,
-                            'reasons': reasons,
-                            'is_focused': not is_not_focused,
-                            'keypoints': kpts,
-                        })
-
-                        if is_not_focused:
-                            self.attention_records.append({
-                                'student_id': int(track_id),
-                                'time_sec': round(frame_idx / fps, 2),
-                                'time_str': str(timedelta(seconds=int(frame_idx / fps))),
-                                'frame': frame_idx,
-                                'score': score,
-                                'reason': ';'.join(reasons),
-                                'bbox': (x1, y1, x2, y2)
-                            })
-
-                chat_pairs = detect_chat(viz_detections, self.config)
-                for sid_a, sid_b in chat_pairs:
-                    for det in viz_detections:
-                        if det['track_id'] in (sid_a, sid_b):
-                            det['score'] = max(0, det['score'] -
-                                               self.config.behavior.chat_penalty)
-                            if '聊天' not in det['reasons']:
-                                det['reasons'].append('聊天')
-                            det['is_focused'] = det['score'] >= self.config.attention_threshold
+                frame_idx, frame, viz_detections, new_records = item
 
                 draw_annotations(frame, viz_detections, True)
-
                 if video_writer:
                     video_writer.write(frame)
+
+                if new_records:
+                    self.attention_records.extend(new_records)
 
                 if self.is_camera:
                     cv2.imshow('Classroom Attention (ESC to exit)', frame)
                     key = cv2.waitKey(1) & 0xFF
                     if key == 27:
                         print("\n\n用户按 ESC 退出...")
+                        stop_event.set()
                         break
                     cv2.setWindowTitle(
                         'Classroom Attention (ESC to exit)',
@@ -239,17 +193,29 @@ class ClassroomAttentionMonitor:
                 elif frame_idx % 100 == 0:
                     print(f"  已处理 {frame_idx}/{total_frames} 帧...", end='\r')
 
-                frame_idx += 1
-
         except KeyboardInterrupt:
             print("\n\n用户中断处理，正在保存已有结果...")
+            stop_event.set()
 
         except Exception as e:
             print(f"\n处理出错: {e}")
             import traceback
             traceback.print_exc()
+            stop_event.set()
 
         finally:
+            stop_event.set()
+            # Signal queues so blocked workers can exit
+            try:
+                frame_queue.put_nowait(None)
+            except Exception:
+                pass
+            try:
+                result_queue.put_nowait(None)
+            except Exception:
+                pass
+            grabber.join(timeout=5.0)
+            worker.join(timeout=5.0)
             sys.stderr = _stderr
             print("\n步骤3: 释放资源...")
             if 'cap' in locals():
