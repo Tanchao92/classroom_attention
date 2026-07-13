@@ -236,6 +236,20 @@ class ClassroomAttentionMonitor:
     def print_report(self, summary):
         print_report(summary)
 
+    def output_report(self, df, summary, config):
+        """Print the report and save the CSV.
+
+        Does NOT suppress stderr globally — process() already suppresses
+        MediaPipe noise during inference and restores stderr in its finally
+        block. The report/CSV stages emit no stderr noise, so any stderr
+        redirection here would leak past program exit.
+        """
+        self.print_report(summary)
+        if df is not None:
+            config.csv_path = "attention_report.csv"
+            df.to_csv(config.csv_path, index=False, encoding='utf-8-sig')
+            print(f"✓ 报告已保存至: {os.path.abspath(config.csv_path)}")
+
 
 def main():
     parser = argparse.ArgumentParser(
@@ -266,13 +280,7 @@ def main():
         monitor = ClassroomAttentionMonitor(args.video_path, config)
         df, summary = monitor.process()
 
-        sys.stderr = open(os.devnull, 'w')
-        monitor.print_report(summary)
-
-        if df is not None:
-            config.csv_path = "attention_report.csv"
-            df.to_csv(config.csv_path, index=False, encoding='utf-8-sig')
-            print(f"✓ 报告已保存至: {os.path.abspath(config.csv_path)}")
+        monitor.output_report(df, summary, config)
 
         print("=" * 60)
         print("✓ 处理完成！")
